@@ -1,0 +1,30 @@
+name: Face Scanner app
+on:
+  push:
+    paths: ["face-scanner/**", ".github/workflows/face-scanner.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engine-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: clang++ -std=c++17 -O3 -Wall -pthread Core/FaceFusion.cpp Tests/synthetic.cpp -o /tmp/syn && /tmp/syn 1
+        working-directory: face-scanner
+  build:
+    runs-on: macos-15
+    defaults: { run: { working-directory: face-scanner } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - name: Build without signing (Sideloadly signs it)
+        run: |
+          xcodebuild -project FaceScanner.xcodeproj -scheme FaceScanner -configuration Release \
+            -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO | grep -E "error|warning: |BUILD" ; test ${PIPESTATUS[0]} -eq 0
+      - name: Package
+        run: |
+          mkdir -p out/Payload && cp -R build/Build/Products/Release-iphoneos/FaceScanner.app out/Payload/
+          cd out && zip -qry FaceScanner.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: FaceScanner, path: face-scanner/out/FaceScanner.ipa, if-no-files-found: error }
