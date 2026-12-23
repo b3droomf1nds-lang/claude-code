@@ -5,6 +5,7 @@ Everything runs on the phone. Nothing is uploaded.
 
 - `Core/`: the engine that lines up and merges depth frames. Plain C++, millimetres.
 - `App/`: the SwiftUI app (camera, voice guide, preview, saving PLY/OBJ/STL).
+- `viewer/`: one web page to view, measure and line up scans.
 - `Tests/`: scans a made-up head of known shape with sensor-like noise and checks the error.
 
 Test the engine on any computer:

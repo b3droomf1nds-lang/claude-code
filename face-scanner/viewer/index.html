@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Face model viewer</title>
+<meta name="claude:search" content="A 3D viewer for face and teeth scans. A person opens PLY, OBJ or STL files, spins the model, measures between two points in millimetres, corrects the scale from a ruler measurement, and lines up a teeth scan with a face by tapping matching spots. Dark studio look with a large 3D stage and a control panel.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#2a1d24;--stage:#4a333c;--ink:#fbeee9;--soft:#d5b9b3;--line:#6b4d57;--hot:#ffb59e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;height:100dvh;display:grid;grid-template-columns:minmax(0,1fr) 340px;overflow:hidden}
+#stage{position:relative;background:radial-gradient(circle at 50% 40%,#80594f,var(--stage) 45%,var(--bg))}
+canvas{display:block;position:absolute;inset:0;touch-action:none;outline-offset:-3px}
+#tip{position:absolute;left:16px;right:16px;bottom:16px;margin:auto;width:fit-content;max-width:520px;padding:10px 16px;border-radius:12px;background:#1b1217e6;text-align:center}
+#read{position:absolute;top:16px;left:16px;font-size:34px;font-weight:700;line-height:1.1}
+aside{overflow-y:auto;padding:20px;border-left:1px solid var(--line)}
+h1{font-size:26px;line-height:1.1;margin:0 0 4px}h2{font-size:17px;margin:24px 0 8px}p{margin:0 0 10px;color:var(--soft)}
+button,.file{font:inherit;font-weight:600;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:none;color:var(--ink);cursor:pointer}
+button[aria-pressed=true],.file{background:var(--hot);color:#2a1d24;border-color:var(--hot)}
+button:disabled{opacity:.45;cursor:default}
+.file{display:grid;place-items:center}.file:focus-within,:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+.row{display:flex;flex-wrap:wrap;gap:8px}.row>*{flex:1 1 auto}
+.layer{border-top:1px solid var(--line);padding:10px 0}.layer b{display:block;overflow-wrap:anywhere}
+.layer label{display:flex;align-items:center;gap:10px;min-height:44px}input[type=range]{flex:1;accent-color:var(--hot);height:44px}
+input[type=number]{font:inherit;min-height:44px;width:100%;border-radius:10px;border:1px solid var(--line);background:#1b1217;color:var(--ink);padding:8px 12px}
+@media(max-width:820px){body{grid-template-columns:none;grid-template-rows:56dvh minmax(0,1fr)}aside{border-left:0;border-top:1px solid var(--line)}}
+</style></head><body>
+<main id="stage"><div id="read" role="status"></div><div id="tip" role="status">Loading the 3D engine</div></main>
+<aside>
+<h1>Face model viewer</h1>
+<p>Files open on this device only and are never uploaded. They close when you leave the page.</p>
+<label class="file">Open face or teeth files<input id="files" type="file" multiple></label>
+<div id="layers"></div>
+<h2>Measure</h2>
+<div class="row"><button id="measure" aria-pressed="false">Measure two points</button><button id="reset">Front view</button></div>
+<h2>Fix the scale</h2>
+<p>Measure two points here, measure the same spots on yourself with a ruler, then type the real number. Do this before lining up teeth.</p>
+<div class="row"><input id="real" type="number" inputmode="decimal" min="1" step="0.1" placeholder="Real distance in mm" aria-label="Real distance in millimetres"><button id="scale" disabled>Apply to that model</button></div>
+<h2>Line up teeth</h2>
+<p id="alignHelp">Open a “Teeth showing” face scan and a teeth scan. Then tap 4 spots on the teeth and the same 4 spots on the face.</p>
+<div class="row"><button id="align" disabled aria-pressed="false">Start lining up</button></div>
+</aside>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/PLYLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/STLLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/OBJLoader.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i),stage=$('stage'),V=THREE.Vector3;
+const tip=t=>{$('tip').textContent=t;$('tip').hidden=!t};
+const gl=new THREE.WebGLRenderer({antialias:true,alpha:true});
+gl.outputEncoding=THREE.sRGBEncoding;gl.setPixelRatio(Math.min(devicePixelRatio,2));
+stage.prepend(gl.domElement);gl.domElement.tabIndex=0;gl.domElement.setAttribute('aria-label','3D model. Drag to spin, pinch or scroll to zoom.');
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(32,1,1,5000),marks=new THREE.Group();
+scene.add(new THREE.HemisphereLight(0xfff1ea,0x5a3b44,.75),cam,marks);
+const key=new THREE.DirectionalLight(0xffffff,.65);key.position.set(150,200,100);cam.add(key);
+const ctl=new THREE.OrbitControls(cam,gl.domElement);
+let layers=[],mode='',pts=[],pairs=[],queued=false;
+const draw=()=>{if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;gl.render(scene,cam)})}};
+ctl.addEventListener('change',draw);
+const fitSize=()=>{const w=stage.clientWidth,h=stage.clientHeight;gl.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix();draw()};
+const sizer=new ResizeObserver(fitSize);sizer.observe(stage);
+
+function front(){
+  const box=new THREE.Box3();layers.filter(l=>l.group.visible).forEach(l=>box.expandByObject(l.group));
+  if(box.isEmpty())return;
+  const c=box.getCenter(new V),s=box.getSize(new V);
+  const d=Math.max(s.y,s.x/cam.aspect)/2/Math.tan(cam.fov*Math.PI/360)*1.15+s.z/2;
+  ctl.target.copy(c);cam.position.set(c.x,c.y,c.z+d);cam.up.set(0,1,0);ctl.update();draw();
+}
+function addLayer(name,geos,sample){
+  if(!sample)removeWhere(l=>l.sample);
+  const group=new THREE.Group(),mats=[];
+  for(const g of geos){
+    if(!g.attributes.normal)g.computeVertexNormals();
+    const color=!!g.attributes.color;
+    const lit=new THREE.MeshStandardMaterial({color:sample?0xe8b9a4:0xeadfd6,roughness:.75,side:THREE.DoubleSide,transparent:true});
+    const flat=color?new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide,transparent:true}):null;
+    const m=new THREE.Mesh(g,flat||lit);m.userData={lit,flat};mats.push(lit,...(flat?[flat]:[]));group.add(m);
+  }
+  scene.add(group);layers.push({name,group,mats,sample,hasColor:geos.some(g=>g.attributes.color)});
+  clearPoints();listLayers();front();
+}
+function removeWhere(f){layers=layers.filter(l=>{if(!f(l))return true;scene.remove(l.group);l.group.traverse(o=>o.geometry&&o.geometry.dispose());return false})}
+function listLayers(){
+  const box=$('layers');box.replaceChildren();
+  for(const l of layers){
+    const d=document.createElement('div');d.className='layer';
+    const b=document.createElement('b');b.textContent=l.name;d.append(b);
+    const lab=document.createElement('label');lab.append('See-through');
+    const r=document.createElement('input');r.type='range';r.min=0;r.max=100;r.value=100-100*l.mats[0].opacity;
+    r.oninput=()=>{const o=1-r.value/100;l.group.visible=o>0;l.mats.forEach(m=>{m.opacity=o;m.depthWrite=o>.95});draw()};
+    lab.append(r);d.append(lab);
+    const row=document.createElement('div');row.className='row';
+    if(l.hasColor){const c=document.createElement('button');c.textContent='Plain surface';c.setAttribute('aria-pressed','false');
+      c.onclick=()=>{const on=c.getAttribute('aria-pressed')!=='true';c.setAttribute('aria-pressed',on);l.group.children.forEach(m=>m.material=on||!m.userData.flat?m.userData.lit:m.userData.flat);draw()};row.append(c)}
+    const x=document.createElement('button');x.textContent='Close';x.onclick=()=>{removeWhere(k=>k===l);setMode('');clearPoints();listLayers();draw()};
+    row.append(x);d.append(row);box.append(d);
+  }
+  $('align').disabled=layers.filter(l=>!l.sample).length!==2;
+}
+const dot=(p,c)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(1.1,16,12),new THREE.MeshBasicMaterial({color:c,depthTest:false}));m.renderOrder=9;m.position.copy(p);marks.add(m)};
+function clearPoints(){pts=[];pairs=[];marks.clear();$('read').textContent='';$('scale').disabled=true;draw()}
+function setMode(m){
+  mode=m;$('measure').setAttribute('aria-pressed',m==='measure');$('align').setAttribute('aria-pressed',m==='align');
+  $('align').textContent=m==='align'?'Cancel':'Start lining up';
+  if(m!=='align')layers.forEach(l=>l.group.visible=l.mats[0].opacity>0);
+  tip(m==='measure'?'Tap the first point':'');draw();
+}
+$('measure').onclick=()=>{clearPoints();setMode(mode==='measure'?'':'measure')};
+$('reset').onclick=front;
+
+// Smallest layer is taken as the teeth.
+const sizeOf=l=>new THREE.Box3().setFromObject(l.group).getSize(new V).length();
+const alignPair=()=>{const a=layers.filter(l=>!l.sample).sort((p,q)=>sizeOf(p)-sizeOf(q));return{teeth:a[0],face:a[1]}};
+const COL=[0xff5d73,0x5dd6ff,0xffe15d,0x8dff7a],NTH=['first','second','third','fourth'];
+function alignStep(){
+  const {teeth,face}=alignPair(),n=pairs.length,second=n>=4;
+  teeth.group.visible=!second;face.group.visible=second;marks.clear();
+  pairs.forEach((p,i)=>{if((i>=4)===second)dot(p,COL[i%4])});
+  if(n===0||n===4)front();
+  tip(second?`Now tap the same ${NTH[n-4]} spot on the face`:`Tap the ${NTH[n]} spot on the teeth. Corners of front teeth work well`);draw();
+}
+$('align').onclick=()=>{if(mode==='align'){clearPoints();setMode('');return}clearPoints();setMode('align');alignStep()};
+
+// Best rotation + shift taking points A onto B (Horn's method).
+function rigid(A,B){
+  const mean=P=>P.reduce((s,p)=>s.add(p),new V).multiplyScalar(1/P.length),a=mean(A),b=mean(B),S=[[0,0,0],[0,0,0],[0,0,0]];
+  A.forEach((p,k)=>{const u=p.clone().sub(a).toArray(),v=B[k].clone().sub(b).toArray();for(let i=0;i<3;i++)for(let j=0;j<3;j++)S[i][j]+=u[i]*v[j]});
+  const [[xx,xy,xz],[yx,yy,yz],[zx,zy,zz]]=S;
+  const N=[[xx+yy+zz,yz-zy,zx-xz,xy-yx],[yz-zy,xx-yy-zz,xy+yx,zx+xz],[zx-xz,xy+yx,yy-xx-zz,yz+zy],[xy-yx,zx+xz,yz+zy,zz-xx-yy]];
+  const big=Math.max(...N.map(r=>r.reduce((s,x)=>s+Math.abs(x),0)));N.forEach((r,i)=>r[i]+=big);
+  let q=[.5,.5,.5,.5];
+  for(let start=0;start<4;start++){const e=[0,0,0,0];e[start]=1;let c=e;for(let i=0;i<4000;i++){const n=N.map(r=>r.reduce((s,x,j)=>s+x*c[j],0)),l=Math.hypot(...n)||1;c=n.map(x=>x/l)}
+    const val=w=>w.reduce((s,x,i)=>s+x*N[i].reduce((t,y,j)=>t+y*w[j],0),0);if(!start||val(c)>val(q))q=c}
+  const Q=new THREE.Quaternion(q[1],q[2],q[3],q[0]).normalize();
+  return new THREE.Matrix4().compose(b.sub(a.applyQuaternion(Q)),Q,new V(1,1,1));
+}
+function finishAlign(){
+  const {teeth}=alignPair(),A=pairs.slice(0,4),B=pairs.slice(4),M=rigid(A,B);
+  const err=Math.sqrt(A.reduce((s,p,i)=>s+p.clone().applyMatrix4(M).distanceToSquared(B[i]),0)/4);
+  if(err<4)teeth.group.applyMatrix4(M);
+  clearPoints();setMode('');front();
+  tip(err<4?`Lined up. The spots match within about ${err.toFixed(1)} mm. Use See-through on the face to look inside.`:`Those spots were ${err.toFixed(1)} mm apart, so nothing was moved. Try again with the same 4 spots in the same order.`);
+}
+const ray=new THREE.Raycaster();let down=null;
+gl.domElement.addEventListener('pointerdown',e=>down=e.isPrimary?[e.clientX,e.clientY]:null);
+gl.domElement.addEventListener('pointerup',e=>{
+  if(!mode||!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6)return;
+  const r=gl.domElement.getBoundingClientRect();
+  ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam);
+  const hit=ray.intersectObjects(layers.filter(l=>l.group.visible&&l.mats[0].opacity>.3).map(l=>l.group),true)[0];
+  if(!hit){tip('That missed the model. Tap on the surface');return}
+  if(mode==='align'){pairs.push(hit.point.clone());pairs.length===8?finishAlign():alignStep();return}
+  if(pts.length===2)clearPoints();
+  pts.push({p:hit.point.clone(),l:layers.find(l=>l.group===hit.object.parent)});dot(hit.point,0xffffff);
+  if(pts.length===2){
+    const g=new THREE.BufferGeometry().setFromPoints(pts.map(q=>q.p)),line=new THREE.Line(g,new THREE.LineBasicMaterial({color:0xffffff,depthTest:false}));line.renderOrder=8;marks.add(line);
+    $('read').textContent=pts[0].p.distanceTo(pts[1].p).toFixed(1)+' mm';$('scale').disabled=pts[0].l!==pts[1].l;tip('Tap again to start a new measurement');
+  }else tip('Tap the second point');
+  draw();
+});
+$('scale').onclick=()=>{
+  const real=parseFloat($('real').value),now=pts.length===2?pts[0].p.distanceTo(pts[1].p):0;
+  if(!(real>0)||!now){tip('Type the real distance in millimetres first');return}
+  const k=real/now;
+  if(k<.8||k>1.25){tip(`That would change the size by ${Math.abs(k*100-100).toFixed(0)}%. Check both measurements used the same spots`);return}
+  pts[0].l.group.applyMatrix4(new THREE.Matrix4().makeScale(k,k,k));clearPoints();setMode('');front();
+  tip(`Scale changed by ${(k*100-100).toFixed(1)}%`);
+};
+$('files').onchange=async e=>{
+  const list=[...e.target.files];e.target.value='';let bad=[];
+  for(const f of list){
+    tip('Opening '+f.name);await new Promise(r=>setTimeout(r,30));
+    try{
+      const ext=f.name.split('.').pop().toLowerCase();let g;
+      if(ext==='ply')g=[new THREE.PLYLoader().parse(await f.arrayBuffer())];
+      else if(ext==='stl')g=[new THREE.STLLoader().parse(await f.arrayBuffer())];
+      else if(ext==='obj'){g=[];new THREE.OBJLoader().parse(await f.text()).traverse(o=>{if(o.isMesh)g.push(o.geometry)})}
+      else throw 0;
+      g=g.filter(x=>x.attributes.position&&x.attributes.position.count);if(!g.length)throw 0;
+      addLayer(f.name,g);
+    }catch{bad.push(f.name)}
+  }
+  setMode('');tip(bad.length?`Couldn't open ${bad.join(', ')}. Use PLY, OBJ or STL files.`:'Drag to spin, pinch or scroll to zoom');
+};
+
+// Sample head so the tools can be tried before there is a scan.
+function sample(){
+  const E=(p,c,r)=>{const x=(p.x-c[0])/r[0],y=(p.y-c[1])/r[1],z=(p.z-c[2])/r[2],k=Math.hypot(x,y,z);return k<1e-6?-r[2]:k*(k-1)/Math.hypot(x/r[0],y/r[1],z/r[2])};
+  const mix=(a,b,k)=>{const h=Math.max(k-Math.abs(a-b),0)/k;return Math.min(a,b)-h*h*k/4};
+  const parts=[[[0,-62,22],[34,26,28],25],[[0,-4,58],[11,24,20],12],[[0,-14,66],[16,9,12],8],[[0,-38,50],[24,5,8],6],[[0,-48,48],[21,5,9],6],[[36,0,28],[20,14,16],14],[[-36,0,28],[20,14,16],14],[[0,30,42],[52,8,12],14],[[80,5,-45],[7,30,17],5],[[-80,5,-45],[7,30,17],5],[[0,-110,-40],[50,60,48],20]];
+  const f=p=>parts.reduce((d,[c,r,k])=>mix(d,E(p,c,r),k),E(p,[0,20,-40],[76,112,95]));
+  const g=new THREE.SphereGeometry(1,300,220),a=g.attributes.position,p=new V,d=new V,o=new V(0,-5,-30);
+  for(let i=0;i<a.count;i++){d.fromBufferAttribute(a,i).normalize();let t=190;for(let k=0;k<60;k++){p.copy(o).addScaledVector(d,t);const h=f(p);if(h<.01)break;t-=h*.8;if(t<1)break}p.y=Math.max(p.y,-128);a.setXYZ(i,p.x,p.y,p.z)}
+  g.computeVertexNormals();addLayer('Sample head (made up, not a scan)',[g],true);
+}
+sample();fitSize();front();tip('Try it on the sample head: drag to spin, or tap Measure two points');
+}
+</script></body></html>
