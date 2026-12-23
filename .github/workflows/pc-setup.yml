@@ -1,0 +1,13 @@
+name: PC setup check
+on:
+  push:
+    paths: ["pc-setup/**", ".github/workflows/pc-setup.yml"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: '& "./pc-setup/Set up my PC.bat" -CheckOnly; if ($LASTEXITCODE) { exit $LASTEXITCODE }'
+        shell: powershell
