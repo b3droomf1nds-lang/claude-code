@@ -11,3 +11,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: '& "./pc-setup/Set up my PC.bat" -CheckOnly; if ($LASTEXITCODE) { exit $LASTEXITCODE }'
         shell: powershell
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File ./pc-setup/move-chat.ps1 -CheckOnly
+        shell: powershell
